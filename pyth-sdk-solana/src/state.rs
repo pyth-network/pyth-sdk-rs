@@ -241,18 +241,7 @@ pub struct PriceInfo {
 }
 
 /// The price and confidence contributed by a specific publisher.
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Default,
-    PartialEq,
-    Eq,
-    BorshSerialize,
-    BorshDeserialize,
-    serde::Serialize,
-    serde::Deserialize,
-)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(C)]
 pub struct PriceComp {
     /// key of contributing publisher
@@ -262,6 +251,26 @@ pub struct PriceComp {
     /// The publisher's latest price. This price will be incorporated into the aggregate price
     /// when price aggregation runs next.
     pub latest:    PriceInfo,
+}
+
+impl BorshSerialize for PriceComp {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        self.publisher.to_bytes().serialize(writer)?;
+        self.agg.serialize(writer)?;
+        self.latest.serialize(writer)?;
+        Ok(())
+    }
+}
+
+impl BorshDeserialize for PriceComp {
+    fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let publisher_bytes = <[u8; 32]>::deserialize_reader(reader)?;
+        Ok(Self {
+            publisher: Pubkey::new_from_array(publisher_bytes),
+            agg:       PriceInfo::deserialize_reader(reader)?,
+            latest:    PriceInfo::deserialize_reader(reader)?,
+        })
+    }
 }
 
 #[deprecated = "Type is renamed to Rational, please use the new name."]
@@ -597,6 +606,10 @@ fn get_attr_str(buf: &[u8]) -> Option<(&str, &[u8])> {
 
 #[cfg(test)]
 mod test {
+    use borsh::{
+        BorshDeserialize,
+        BorshSerialize,
+    };
     use pyth_sdk::{
         Identifier,
         Price,
@@ -611,11 +624,40 @@ mod test {
     };
 
     use super::{
+        PriceComp,
         PriceInfo,
         PriceStatus,
         Rational,
         SolanaPriceAccount,
     };
+
+    #[test]
+    fn price_comp_borsh_round_trip_encodes_publisher_as_raw_bytes() {
+        let comp = PriceComp {
+            publisher: Pubkey::new_from_array([7; 32]),
+            agg:       PriceInfo {
+                price: 11,
+                conf: 22,
+                status: PriceStatus::Trading,
+                ..Default::default()
+            },
+            latest:    PriceInfo {
+                price: 33,
+                conf: 44,
+                status: PriceStatus::Halted,
+                ..Default::default()
+            },
+        };
+        let encoded = comp.try_to_vec().ok();
+        let decoded = encoded
+            .as_deref()
+            .and_then(|bytes| PriceComp::try_from_slice(bytes).ok());
+        assert_eq!(decoded.as_ref(), Some(&comp));
+        assert_eq!(
+            encoded.as_deref().and_then(|bytes| bytes.get(..32)),
+            Some(&[7u8; 32][..])
+        );
+    }
 
     #[test]
     fn test_trading_price_to_price_feed() {
